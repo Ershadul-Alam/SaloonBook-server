@@ -1,0 +1,328 @@
+import express from 'express';
+import cors from "cors";
+import { MongoClient, ObjectId } from 'mongodb';
+import 'dotenv/config';
+
+const app = express();
+const port = 8000;
+app.use(express.json());
+app.use(cors({
+    origin: process.env.BASE_URI,
+    credentials: true
+}));
+
+
+const client = new MongoClient(process.env.MONGODB_URI);
+let servicesCollection;
+let userCollection;
+let appointmentCollection;
+
+async function startServer() {
+    try {
+        // 1. Connect to MongoDB first
+        await client.connect();
+        console.log("You successfully connected to MongoDB!");
+
+        const db = client.db("saloonbook");
+        servicesCollection = db.collection("services");
+        userCollection = db.collection("user");
+        appointmentCollection = db.collection("appointments")
+
+        app.listen(port, () => {
+            console.log(`Example app listening on port ${port}`);
+        });
+    } catch (err) {
+        console.error("Failed to connect to MongoDB:", err);
+        process.exit(1); 
+    }
+}
+
+app.post('/services', async (req, res) => {
+    const service = req.body;
+
+    if (!service || typeof service !== 'object' || Array.isArray(service)) {
+        return res.status(400).json({ message: 'A service object is required.' });
+    }
+
+    try {
+        const result = await servicesCollection.insertOne(service);
+        return res.status(201).json({
+            ...service,
+            _id: result.insertedId
+        });
+    } catch (err) {
+        console.error('Failed to create service:', err);
+        return res.status(500).json({ message: 'Failed to create service.' });
+    }
+});
+
+app.post('/appointments', async (req, res) => {
+    const appointment = req.body;
+
+    if (!appointment || typeof appointment !== 'object' || Array.isArray(appointment)) {
+        return res.status(400).json({ message: 'An appointment object is required.' });
+    }
+
+    try {
+        const result = await appointmentCollection.insertOne(appointment);
+        return res.status(201).json({
+            ...appointment,
+            _id: result.insertedId
+        });
+    } catch (err) {
+        console.error('Failed to create appointment:', err);
+        return res.status(500).json({ message: 'Failed to create appointment.' });
+    }
+});
+
+app.get('/services', async (req, res) => {
+    try {
+        const services = await servicesCollection.find({}).toArray();
+        return res.status(200).json(services);
+    } catch (err) {
+        console.error('Failed to fetch services:', err);
+        return res.status(500).json({ message: 'Failed to fetch services.' });
+    }
+});
+
+app.get('/appointments', async (req, res) => {
+    try {
+        const appointments = await appointmentCollection.find({}).toArray();
+        return res.status(200).json(appointments);
+    } catch (err) {
+        console.error('Failed to fetch appointments:', err);
+        return res.status(500).json({ message: 'Failed to fetch appointments.' });
+    }
+});
+
+const loadPendingAppointments = async (req, res, next) => {
+    try {
+        res.locals.pendingAppointments = await appointmentCollection
+            .find({ appointmentState: 'pending' })
+            .toArray();
+        return next();
+    } catch (err) {
+        console.error('Failed to fetch pending appointments:', err);
+        return res.status(500).json({ message: 'Failed to fetch pending appointments.' });
+    }
+};
+
+app.get('/pendingAppointments', loadPendingAppointments, (req, res) => {
+    return res.status(200).json(res.locals.pendingAppointments);
+});
+
+function isFutureAppointment(appointment, now) {
+    if (
+        typeof appointment.appointmentDate !== 'string' ||
+        typeof appointment.appointmentTime !== 'string'
+    ) {
+        return false;
+    }
+
+    const dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(appointment.appointmentDate);
+    const timeParts = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(appointment.appointmentTime);
+
+    if (!dateParts || !timeParts) {
+        return false;
+    }
+
+    const year = Number(dateParts[1]);
+    const month = Number(dateParts[2]);
+    const day = Number(dateParts[3]);
+    const hour = Number(timeParts[1]);
+    const minute = Number(timeParts[2]);
+    const appointmentDateTime = new Date(`${appointment.appointmentDate}T${appointment.appointmentTime}:00`);
+
+    return (
+        appointmentDateTime > now &&
+        appointmentDateTime.getFullYear() === year &&
+        appointmentDateTime.getMonth() === month - 1 &&
+        appointmentDateTime.getDate() === day &&
+        appointmentDateTime.getHours() === hour &&
+        appointmentDateTime.getMinutes() === minute
+    );
+}
+
+const loadApprovedAppointments = async (req, res, next) => {
+    try {
+        const approvedAppointments = await appointmentCollection
+            .find({ appointmentState: 'approved' })
+            .toArray();
+        const now = new Date();
+        res.locals.approvedAppointments = approvedAppointments.filter(
+            (appointment) => isFutureAppointment(appointment, now)
+        );
+        return next();
+    } catch (err) {
+        console.error('Failed to fetch approved appointments:', err);
+        return res.status(500).json({ message: 'Failed to fetch approved appointments.' });
+    }
+};
+
+app.get('/upcomingAppointments', loadApprovedAppointments, (req, res) => {
+    return res.status(200).json(res.locals.approvedAppointments);
+});
+
+app.get('/user', async (req, res) => {
+    try {
+        const users = await userCollection.find({}).toArray();
+        return res.status(200).json(users);
+    } catch (err) {
+        console.error('Failed to fetch users:', err);
+        return res.status(500).json({ message: 'Failed to fetch users.' });
+    }
+});
+
+app.patch('/user/:id', async (req, res) => {
+    const { id } = req.params;
+    const updates = req.body;
+
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).json({ message: 'A valid user ID is required.' });
+    }
+
+    if (
+        !updates ||
+        typeof updates !== 'object' ||
+        Array.isArray(updates) ||
+        Object.keys(updates).length !== 1 ||
+        !Object.hasOwn(updates, 'role') ||
+        typeof updates.role !== 'string' ||
+        updates.role.trim().length === 0
+    ) {
+        return res.status(400).json({ message: 'Provide a non-empty role to update.' });
+    }
+
+    try {
+        const result = await userCollection.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { role: updates.role } }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).json({ message: 'User not found.' });
+        }
+
+        const user = await userCollection.findOne({ _id: new ObjectId(id) });
+        return res.status(200).json(user);
+    } catch (err) {
+        console.error('Failed to update user:', err);
+        return res.status(500).json({ message: 'Failed to update user.' });
+    }
+});
+
+app.patch('/services/:id', async (req, res) => {
+    const { id } = req.params;
+    const updates = req.body;
+
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).json({ message: 'A valid service ID is required.' });
+    }
+
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+        return res.status(400).json({ message: 'A service object is required.' });
+    }
+
+    if (Object.keys(updates).length === 0 || Object.hasOwn(updates, '_id')) {
+        return res.status(400).json({ message: 'Provide fields to update without changing _id.' });
+    }
+
+    try {
+        const result = await servicesCollection.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: updates }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).json({ message: 'Service not found.' });
+        }
+
+        const service = await servicesCollection.findOne({ _id: new ObjectId(id) });
+        return res.status(200).json(service);
+    } catch (err) {
+        console.error('Failed to update service:', err);
+        return res.status(500).json({ message: 'Failed to update service.' });
+    }
+});
+
+app.patch('/appointments/:id', async (req, res) => {
+    const { id } = req.params;
+    const updates = req.body;
+
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).json({ message: 'A valid appointment ID is required.' });
+    }
+
+    if (
+        !updates ||
+        typeof updates !== 'object' ||
+        Array.isArray(updates) ||
+        Object.keys(updates).length !== 1 ||
+        !Object.hasOwn(updates, 'appointmentState') ||
+        typeof updates.appointmentState !== 'string' ||
+        updates.appointmentState.trim().length === 0
+    ) {
+        return res.status(400).json({ message: 'Provide a non-empty appointmentState to update.' });
+    }
+
+    try {
+        const result = await appointmentCollection.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { appointmentState: updates.appointmentState } }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).json({ message: 'Appointment not found.' });
+        }
+
+        const appointment = await appointmentCollection.findOne({ _id: new ObjectId(id) });
+        return res.status(200).json(appointment);
+    } catch (err) {
+        console.error('Failed to update appointment:', err);
+        return res.status(500).json({ message: 'Failed to update appointment.' });
+    }
+});
+
+app.delete('/services/:id', async (req, res) => {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).json({ message: 'A valid service ID is required.' });
+    }
+
+    try {
+        const result = await servicesCollection.deleteOne({ _id: new ObjectId(id) });
+
+        if (result.deletedCount === 0) {
+            return res.status(404).json({ message: 'Service not found.' });
+        }
+
+        return res.status(200).json({ message: 'Service deleted successfully.' });
+    } catch (err) {
+        console.error('Failed to delete service:', err);
+        return res.status(500).json({ message: 'Failed to delete service.' });
+    }
+});
+
+app.delete('/appointments/:id', async (req, res) => {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).json({ message: 'A valid appointment ID is required.' });
+    }
+
+    try {
+        const result = await appointmentCollection.deleteOne({ _id: new ObjectId(id) });
+
+        if (result.deletedCount === 0) {
+            return res.status(404).json({ message: 'Appointment not found.' });
+        }
+
+        return res.status(200).json({ message: 'Appointment deleted successfully.' });
+    } catch (err) {
+        console.error('Failed to delete appointment:', err);
+        return res.status(500).json({ message: 'Failed to delete appointment.' });
+    }
+});
+
+startServer();
