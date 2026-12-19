@@ -6,7 +6,12 @@ import 'dotenv/config';
 
 const app = express();
 const port = 8000;
-app.use(express.json());
+app.use((req, res, next) => {
+    if (req.path === '/webhook') {
+        return next();
+    }
+    return express.json()(req, res, next);
+});
 app.use(cors({
     origin: process.env.BASE_URI,
     credentials: true
@@ -183,6 +188,80 @@ app.post('/create-checkout-session', async (req, res) => {
     } catch (error) {
         console.error('Stripe error:', error);
         return res.status(500).json({ error: 'Failed to create checkout session' });
+    }
+});
+
+app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+    if (!process.env.STRIPE_SECRET_KEY || !webhookSecret) {
+        console.error(
+            'Webhook is not configured: missing STRIPE_SECRET_KEY or STRIPE_WEBHOOK_SECRET'
+        );
+        return res.status(500).send('Webhook is not configured');
+    }
+
+    let event;
+    try {
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+        event = stripe.webhooks.constructEvent(
+            req.body,
+            req.headers['stripe-signature'],
+            webhookSecret
+        );
+    } catch (err) {
+        console.error('Webhook signature verification failed:', err.message);
+        return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    try {
+        if (
+            event.type === 'checkout.session.completed' ||
+            event.type === 'checkout.session.async_payment_succeeded'
+        ) {
+            const session = event.data.object;
+
+            if (session.payment_status === 'paid') {
+                const appointmentId = session.metadata?.appointmentId;
+
+                if (
+                    typeof appointmentId !== 'string' ||
+                    !/^[a-fA-F0-9]{24}$/.test(appointmentId)
+                ) {
+                    console.error('Webhook missing or invalid appointmentId:', appointmentId);
+                    return res.status(200).json({ received: true });
+                }
+
+                const paymentIntentId =
+                    typeof session.payment_intent === 'string'
+                        ? session.payment_intent
+                        : null;
+                const result = await appointmentCollection.updateOne(
+                    {
+                        _id: new ObjectId(appointmentId),
+                        paymentStatus: { $ne: 'paid' }
+                    },
+                    {
+                        $set: {
+                            paymentStatus: 'paid',
+                            stripeSessionId: session.id,
+                            stripePaymentIntentId: paymentIntentId,
+                            transactionID: paymentIntentId,
+                            paidAt: new Date()
+                        }
+                    }
+                );
+
+                console.log(
+                    `Appointment ${appointmentId} updated: matched=${result.matchedCount}, modified=${result.modifiedCount}`
+                );
+            }
+        }
+
+        return res.status(200).json({ received: true });
+    } catch (error) {
+        console.error('Webhook database update failed:', error);
+        return res.status(500).json({ error: 'Database update failed' });
     }
 });
 
