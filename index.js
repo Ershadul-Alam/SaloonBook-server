@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from "cors";
 import { MongoClient, ObjectId } from 'mongodb';
+import Stripe from 'stripe';
 import 'dotenv/config';
 
 const app = express();
@@ -108,6 +109,80 @@ app.post('/appointments', async (req, res) => {
     } catch (err) {
         console.error('Failed to create appointment:', err);
         return res.status(500).json({ message: 'Failed to create appointment.' });
+    }
+});
+
+app.post('/create-checkout-session', async (req, res) => {
+    const { appointmentId } = req.body ?? {};
+
+    if (typeof appointmentId !== 'string' || appointmentId.trim().length === 0) {
+        return res.status(400).json({ error: 'appointmentId is required' });
+    }
+
+    if (!ObjectId.isValid(appointmentId)) {
+        return res.status(400).json({ error: 'A valid appointmentId is required' });
+    }
+
+    const frontendUrl = process.env.BASE_URI;
+    if (!process.env.STRIPE_SECRET_KEY || !frontendUrl) {
+        console.error('Stripe checkout requires STRIPE_SECRET_KEY and BASE_URI.');
+        return res.status(500).json({ error: 'Checkout is not configured' });
+    }
+
+    try {
+        const appointment = await appointmentCollection.findOne({
+            _id: new ObjectId(appointmentId)
+        });
+
+        if (!appointment) {
+            return res.status(404).json({ error: 'Appointment not found' });
+        }
+
+        if (typeof appointment.serviceId !== 'string' || !ObjectId.isValid(appointment.serviceId)) {
+            return res.status(400).json({ error: 'Appointment has an invalid serviceId' });
+        }
+
+        const service = await servicesCollection.findOne({
+            _id: new ObjectId(appointment.serviceId)
+        });
+
+        if (!service) {
+            return res.status(404).json({ error: 'Service not found' });
+        }
+
+        const amount = Number(service.price);
+        const unitAmount = Math.round(amount * 100);
+        if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(unitAmount)) {
+            return res.status(400).json({ error: 'Service has an invalid price' });
+        }
+
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+        const session = await stripe.checkout.sessions.create({
+            mode: 'payment',
+            line_items: [
+                {
+                    price_data: {
+                        currency: 'usd',
+                        product_data: {
+                            name: service.serviceName,
+                            description: `Appointment on ${appointment.appointmentDate} at ${appointment.appointmentTime}`
+                        },
+                        unit_amount: unitAmount
+                    },
+                    quantity: 1
+                }
+            ],
+            metadata: {
+                appointmentId: appointment._id.toString()
+            },
+            success_url: `${frontendUrl}/payment-success?appointmentId=${encodeURIComponent(appointmentId)}`,
+            cancel_url: `${frontendUrl}/payment-cancel?appointmentId=${encodeURIComponent(appointmentId)}`
+        });
+
+        return res.json({ url: session.url });
+    } catch (error) {
+        console.error('Stripe error:', error);
+        return res.status(500).json({ error: 'Failed to create checkout session' });
     }
 });
 
