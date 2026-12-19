@@ -63,7 +63,43 @@ app.post('/appointments', async (req, res) => {
         return res.status(400).json({ message: 'An appointment object is required.' });
     }
 
+    if (
+        typeof appointment.serviceId !== 'string' ||
+        !ObjectId.isValid(appointment.serviceId) ||
+        typeof appointment.appointmentDate !== 'string' ||
+        appointment.appointmentDate.trim().length === 0 ||
+        typeof appointment.appointmentTime !== 'string' ||
+        appointment.appointmentTime.trim().length === 0
+    ) {
+        return res.status(400).json({
+            message: 'A valid serviceId, appointmentDate, and appointmentTime are required.'
+        });
+    }
+
     try {
+        const service = await servicesCollection.findOne({
+            _id: new ObjectId(appointment.serviceId)
+        });
+
+        if (!service) {
+            return res.status(404).json({ message: 'Service not found.' });
+        }
+
+        if (typeof service.status !== 'string' || service.status.toLowerCase() !== 'active') {
+            return res.status(409).json({ message: 'The selected service is inactive.' });
+        }
+
+        const conflictingAppointment = await appointmentCollection.findOne({
+            appointmentDate: appointment.appointmentDate,
+            appointmentTime: appointment.appointmentTime
+        });
+
+        if (conflictingAppointment) {
+            return res.status(409).json({
+                message: 'An appointment already exists for the selected date and time.'
+            });
+        }
+
         const result = await appointmentCollection.insertOne(appointment);
         return res.status(201).json({
             ...appointment,
