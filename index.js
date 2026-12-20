@@ -285,6 +285,53 @@ app.get('/appointments', async (req, res) => {
     }
 });
 
+app.get('/transactions', async (req, res) => {
+    try {
+        const paidAppointments = await appointmentCollection
+            .find({ paymentStatus: 'paid' })
+            .toArray();
+        const serviceIds = [
+            ...new Set(
+                paidAppointments
+                    .map((appointment) => appointment.serviceId)
+                    .filter((id) => typeof id === 'string' && ObjectId.isValid(id))
+            )
+        ].map((id) => new ObjectId(id));
+        const services = await servicesCollection
+            .find({ _id: { $in: serviceIds } })
+            .toArray();
+        const servicesById = new Map(
+            services.map((service) => [service._id.toString(), service])
+        );
+
+        const transactions = paidAppointments.map((appointment) => {
+            const service = ObjectId.isValid(appointment.serviceId)
+                ? servicesById.get(appointment.serviceId)
+                : undefined;
+            const price = Number(service?.price);
+
+            return {
+                customerInformation: {
+                    name: appointment.userName ?? null,
+                    email: appointment.email ?? null
+                },
+                relatedService: service?.serviceName ?? null,
+                appointmentDate: appointment.appointmentDate ?? null,
+                paymentAmount: Number.isFinite(price) ? price : null,
+                currency: 'usd',
+                stripeSessionId: appointment.stripeSessionId ?? null,
+                paymentStatus: appointment.paymentStatus,
+                transactionDate: appointment.paidAt ?? null
+            };
+        });
+
+        return res.status(200).json(transactions);
+    } catch (err) {
+        console.error('Failed to fetch transactions:', err);
+        return res.status(500).json({ message: 'Failed to fetch transactions.' });
+    }
+});
+
 const loadPendingAppointments = async (req, res, next) => {
     try {
         res.locals.pendingAppointments = await appointmentCollection
