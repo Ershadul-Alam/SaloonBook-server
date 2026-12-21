@@ -22,6 +22,7 @@ const client = new MongoClient(process.env.MONGODB_URI);
 let servicesCollection;
 let userCollection;
 let appointmentCollection;
+let sessions;
 
 async function startServer() {
     try {
@@ -32,7 +33,8 @@ async function startServer() {
         const db = client.db("saloonbook");
         servicesCollection = db.collection("services");
         userCollection = db.collection("user");
-        appointmentCollection = db.collection("appointments")
+        appointmentCollection = db.collection("appointments");
+        sessions = db.collection("session");
 
         app.listen(port, () => {
             console.log(`Example app listening on port ${port}`);
@@ -41,6 +43,37 @@ async function startServer() {
         console.error("Failed to connect to MongoDB:", err);
         process.exit(1); 
     }
+}
+
+const verifyToken = async(req, res, next) =>{
+    const authHeader = req.headers.authorization;
+    if(!authHeader){
+        res.status(401).send({ message : 'Unauthorized' });
+        return;
+    } 
+    const token = authHeader.split(' ')[1];
+    if(!token){
+        res.status(402).send({ message : 'Unauthorized' });
+        return;
+    } 
+
+    const query = {token};
+    const session = await sessions.findOne(query);
+    if(!session){
+        res.status(403).send({ message : 'Unauthorized' });
+        return;
+    }
+
+    const userID = session.userId;
+    const userQuery = { _id: new ObjectId(userID) };
+    const user = await userCollection.findOne(userQuery);
+    if(!user){
+        res.status(404).send({ message : 'Unauthorized' });
+        return;
+    }
+
+    req.user = user;
+    next();
 }
 
 app.post('/services', async (req, res) => {
@@ -275,9 +308,15 @@ app.get('/services', async (req, res) => {
     }
 });
 
-app.get('/appointments', async (req, res) => {
+app.get('/appointments', verifyToken, async (req, res) => {
     try {
-        const appointments = await appointmentCollection.find({}).toArray();
+        const userId = req.user._id;
+        const appointments = await appointmentCollection.find({
+            $or: [
+                { clientId: userId.toString() },
+                { clientId: userId }
+            ]
+        }).toArray();
         return res.status(200).json(appointments);
     } catch (err) {
         console.error('Failed to fetch appointments:', err);
