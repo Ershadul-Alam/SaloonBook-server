@@ -342,7 +342,11 @@ app.post('/webhook', express.raw({ type: 'application/json', limit: '100kb' }), 
 
 app.get('/services', async (req, res) => {
     try {
-        const services = await servicesCollection.find({}).toArray();
+        const filter = { status: 'active' };
+        if (req.query.category !== undefined) {
+            filter.category = req.query.category;
+        }
+        const services = await servicesCollection.find(filter).toArray();
         return res.status(200).json(services);
     } catch (err) {
         console.error('Failed to fetch services:', err);
