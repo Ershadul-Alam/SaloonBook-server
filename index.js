@@ -53,14 +53,14 @@ const verifyToken = async(req, res, next) =>{
     } 
     const token = authHeader.split(' ')[1];
     if(!token){
-        res.status(402).send({ message : 'Unauthorized' });
+        res.status(401).send({ message : 'Unauthorized' });
         return;
     } 
 
     const query = {token};
     const session = await sessions.findOne(query);
     if(!session){
-        res.status(403).send({ message : 'Unauthorized' });
+        res.status(401).send({ message : 'Unauthorized' });
         return;
     }
 
@@ -68,11 +68,19 @@ const verifyToken = async(req, res, next) =>{
     const userQuery = { _id: new ObjectId(userID) };
     const user = await userCollection.findOne(userQuery);
     if(!user){
-        res.status(404).send({ message : 'Unauthorized' });
+        res.status(401).send({ message : 'Unauthorized' });
         return;
     }
 
     req.user = user;
+    next();
+}
+
+const verifyAdmin = async(req, res, next) =>{
+    if(req.user.role !== 'admin'){
+        res.status(403).send({ message : 'Forbidden' });
+        return;
+    }
     next();
 }
 
@@ -439,7 +447,7 @@ app.get('/upcomingAppointments', loadApprovedAppointments, (req, res) => {
     return res.status(200).json(res.locals.approvedAppointments);
 });
 
-app.get('/user', async (req, res) => {
+app.get('/user', verifyToken, verifyAdmin, async (req, res) => {
     try {
         const users = await userCollection.find({}).toArray();
         return res.status(200).json(users);
@@ -449,7 +457,7 @@ app.get('/user', async (req, res) => {
     }
 });
 
-app.patch('/user/:id', async (req, res) => {
+app.patch('/user/:id', verifyToken, verifyAdmin, async (req, res) => {
     const { id } = req.params;
     const updates = req.body;
 
