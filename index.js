@@ -164,7 +164,7 @@ app.post('/appointments', verifyToken, async (req, res) => {
             return res.status(404).json({ message: 'Service not found.' });
         }
 
-        if (typeof service.status !== 'string' || service.status.toLowerCase() !== 'active') {
+        if (service.status !== 'active') {
             return res.status(409).json({ message: 'The selected service is inactive.' });
         }
 
@@ -351,6 +351,16 @@ app.get('/services', async (req, res) => {
     } catch (err) {
         console.error('Failed to fetch services:', err);
         return res.status(500).json({ message: 'Failed to fetch services.' });
+    }
+});
+
+app.get('/getAllServices', verifyToken, verifyAdmin, async (_req, res) => {
+    try {
+        const services = await servicesCollection.find({}).toArray();
+        return res.status(200).json(services);
+    } catch (err) {
+        console.error('Failed to fetch all services:', err);
+        return res.status(500).json({ message: 'Failed to fetch all services.' });
     }
 });
 
