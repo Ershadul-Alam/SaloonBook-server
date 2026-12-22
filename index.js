@@ -158,7 +158,7 @@ app.post('/appointments', async (req, res) => {
     }
 });
 
-app.post('/create-checkout-session', async (req, res) => {
+app.post('/create-checkout-session', verifyToken, async (req, res) => {
     const { appointmentId } = req.body ?? {};
 
     if (typeof appointmentId !== 'string' || appointmentId.trim().length === 0) {
@@ -306,7 +306,7 @@ app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res)
     }
 });
 
-app.get('/services', verifyToken, async (req, res) => {
+app.get('/services', async (req, res) => {
     try {
         const services = await servicesCollection.find({}).toArray();
         return res.status(200).json(services);
@@ -588,7 +588,7 @@ app.delete('/services/:id', verifyToken, verifyAdmin, async (req, res) => {
     }
 });
 
-app.delete('/appointments/:id', async (req, res) => {
+app.delete('/appointments/:id', verifyToken, async (req, res) => {
     const { id } = req.params;
 
     if (!ObjectId.isValid(id)) {
@@ -596,7 +596,21 @@ app.delete('/appointments/:id', async (req, res) => {
     }
 
     try {
-        const result = await appointmentCollection.deleteOne({ _id: new ObjectId(id) });
+        const appointmentId = new ObjectId(id);
+        const appointment = await appointmentCollection.findOne({ _id: appointmentId });
+
+        if (!appointment) {
+            return res.status(404).json({ message: 'Appointment not found.' });
+        }
+
+        if (appointment.clientId?.toString() !== req.user._id.toString()) {
+            return res.status(403).json({ message: 'You are not authorized to delete this appointment.' });
+        }
+
+        const result = await appointmentCollection.deleteOne({
+            _id: appointmentId,
+            clientId: appointment.clientId
+        });
 
         if (result.deletedCount === 0) {
             return res.status(404).json({ message: 'Appointment not found.' });
