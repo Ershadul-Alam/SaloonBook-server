@@ -364,6 +364,32 @@ app.get('/getAllServices', verifyToken, verifyAdmin, async (_req, res) => {
     }
 });
 
+app.get('/adminOverview', verifyToken, verifyAdmin, async (_req, res) => {
+    try {
+        const [
+            totalActiveServices,
+            totalUsers,
+            totalPendingAppointments,
+            totalUpcomingAppointments
+        ] = await Promise.all([
+            servicesCollection.countDocuments({ status: 'active' }),
+            userCollection.countDocuments({}),
+            appointmentCollection.countDocuments({ appointmentState: 'pending' }),
+            appointmentCollection.countDocuments({ appointmentState: 'approved' })
+        ]);
+
+        return res.status(200).json({
+            totalActiveServices,
+            totalUsers,
+            totalPendingAppointments,
+            totalUpcomingAppointments
+        });
+    } catch (err) {
+        console.error('Failed to fetch admin overview:', err);
+        return res.status(500).json({ message: 'Failed to fetch admin overview.' });
+    }
+});
+
 app.get('/appointments', verifyToken, async (req, res) => {
     try {
         const userId = req.user._id;
@@ -377,6 +403,45 @@ app.get('/appointments', verifyToken, async (req, res) => {
     } catch (err) {
         console.error('Failed to fetch appointments:', err);
         return res.status(500).json({ message: 'Failed to fetch appointments.' });
+    }
+});
+
+app.get('/userOverview', verifyToken, async (req, res) => {
+    try {
+        const userId = req.user._id;
+        const clientAppointmentsFilter = {
+            $or: [
+                { clientId: userId.toString() },
+                { clientId: userId }
+            ]
+        };
+        const [
+            upcomingAppointments,
+            pendingPayments,
+            pendingAppointments
+        ] = await Promise.all([
+            appointmentCollection.countDocuments({
+                ...clientAppointmentsFilter,
+                paymentStatus: 'paid'
+            }),
+            appointmentCollection.countDocuments({
+                ...clientAppointmentsFilter,
+                paymentStatus: 'unpaid'
+            }),
+            appointmentCollection.countDocuments({
+                ...clientAppointmentsFilter,
+                appointmentState: 'pending'
+            })
+        ]);
+
+        return res.status(200).json({
+            upcomingAppointments,
+            pendingPayments,
+            pendingAppointments
+        });
+    } catch (err) {
+        console.error('Failed to fetch user overview:', err);
+        return res.status(500).json({ message: 'Failed to fetch user overview.' });
     }
 });
 
