@@ -84,7 +84,7 @@ const verifyAdmin = async(req, res, next) =>{
     next();
 }
 
-app.post('/services', async (req, res) => {
+app.post('/services', verifyToken, verifyAdmin, async (req, res) => {
     const service = req.body;
 
     if (!service || typeof service !== 'object' || Array.isArray(service)) {
@@ -306,7 +306,7 @@ app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res)
     }
 });
 
-app.get('/services', async (req, res) => {
+app.get('/services', verifyToken, async (req, res) => {
     try {
         const services = await servicesCollection.find({}).toArray();
         return res.status(200).json(services);
@@ -332,7 +332,7 @@ app.get('/appointments', verifyToken, async (req, res) => {
     }
 });
 
-app.get('/transactions', async (req, res) => {
+app.get('/transactions', verifyToken, verifyAdmin, async (req, res) => {
     try {
         const paidAppointments = await appointmentCollection
             .find({ paymentStatus: 'paid' })
@@ -391,7 +391,7 @@ const loadPendingAppointments = async (req, res, next) => {
     }
 };
 
-app.get('/pendingAppointments', loadPendingAppointments, (req, res) => {
+app.get('/pendingAppointments', verifyToken, verifyAdmin, loadPendingAppointments, (req, res) => {
     return res.status(200).json(res.locals.pendingAppointments);
 });
 
@@ -443,7 +443,7 @@ const loadApprovedAppointments = async (req, res, next) => {
     }
 };
 
-app.get('/upcomingAppointments', loadApprovedAppointments, (req, res) => {
+app.get('/upcomingAppointments', verifyToken,verifyAdmin, loadApprovedAppointments, (req, res) => {
     return res.status(200).json(res.locals.approvedAppointments);
 });
 
@@ -495,7 +495,7 @@ app.patch('/user/:id', verifyToken, verifyAdmin, async (req, res) => {
     }
 });
 
-app.patch('/services/:id', async (req, res) => {
+app.patch('/services/:id', verifyToken, verifyAdmin, async (req, res) => {
     const { id } = req.params;
     const updates = req.body;
 
@@ -529,7 +529,7 @@ app.patch('/services/:id', async (req, res) => {
     }
 });
 
-app.patch('/appointments/:id', async (req, res) => {
+app.patch('/appointments/:id', verifyToken, verifyAdmin, async (req, res) => {
     const { id } = req.params;
     const updates = req.body;
 
@@ -567,7 +567,7 @@ app.patch('/appointments/:id', async (req, res) => {
     }
 });
 
-app.delete('/services/:id', async (req, res) => {
+app.delete('/services/:id', verifyToken, verifyAdmin, async (req, res) => {
     const { id } = req.params;
 
     if (!ObjectId.isValid(id)) {
