@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from "cors";
+import { rateLimit } from 'express-rate-limit';
 import { MongoClient, ObjectId } from 'mongodb';
 import Stripe from 'stripe';
 import 'dotenv/config';
@@ -76,13 +77,30 @@ const verifyToken = async(req, res, next) =>{
     next();
 }
 
-const verifyAdmin = async(req, res, next) =>{
-    if(req.user.role !== 'admin'){
-        res.status(403).send({ message : 'Forbidden' });
-        return;
+const verifyAdmin = async (req, res, next) => {
+    try {
+        const user = await userCollection.findOne({ _id: req.user._id });
+        if (!user || user.role !== 'admin') {
+            return res.status(403).send({ message: 'Forbidden' });
+        }
+
+        return next();
+    } catch (error) {
+        console.error('Failed to verify admin role:', error);
+        return res.status(500).send({ message: 'Failed to verify authorization.' });
     }
-    next();
 }
+
+const checkoutRateLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => req.user._id.toString(),
+    handler: (_req, res) => {
+        return res.status(429).json({ error: 'Too many checkout attempts. Please try again later.' });
+    }
+});
 
 app.post('/services', verifyToken, verifyAdmin, async (req, res) => {
     const service = req.body;
@@ -103,25 +121,39 @@ app.post('/services', verifyToken, verifyAdmin, async (req, res) => {
     }
 });
 
-app.post('/appointments', async (req, res) => {
-    const appointment = req.body;
+app.post('/appointments', verifyToken, async (req, res) => {
+    const appointmentData = req.body;
 
-    if (!appointment || typeof appointment !== 'object' || Array.isArray(appointment)) {
+    if (
+        !appointmentData ||
+        typeof appointmentData !== 'object' ||
+        Array.isArray(appointmentData)
+    ) {
         return res.status(400).json({ message: 'An appointment object is required.' });
     }
 
     if (
-        typeof appointment.serviceId !== 'string' ||
-        !ObjectId.isValid(appointment.serviceId) ||
-        typeof appointment.appointmentDate !== 'string' ||
-        appointment.appointmentDate.trim().length === 0 ||
-        typeof appointment.appointmentTime !== 'string' ||
-        appointment.appointmentTime.trim().length === 0
+        typeof appointmentData.serviceId !== 'string' ||
+        !ObjectId.isValid(appointmentData.serviceId) ||
+        typeof appointmentData.appointmentDate !== 'string' ||
+        appointmentData.appointmentDate.trim().length === 0 ||
+        typeof appointmentData.appointmentTime !== 'string' ||
+        appointmentData.appointmentTime.trim().length === 0
     ) {
         return res.status(400).json({
             message: 'A valid serviceId, appointmentDate, and appointmentTime are required.'
         });
     }
+
+    const appointment = {
+        ...appointmentData,
+        clientId: req.user._id.toString(),
+        paymentStatus: 'unpaid',
+        stripeSessionId: null,
+        stripePaymentIntentId: null,
+        transactionID: null,
+        paidAt: null
+    };
 
     try {
         const service = await servicesCollection.findOne({
@@ -158,7 +190,7 @@ app.post('/appointments', async (req, res) => {
     }
 });
 
-app.post('/create-checkout-session', verifyToken, async (req, res) => {
+app.post('/create-checkout-session', verifyToken, checkoutRateLimit, async (req, res) => {
     const { appointmentId } = req.body ?? {};
 
     if (typeof appointmentId !== 'string' || appointmentId.trim().length === 0) {
@@ -176,8 +208,10 @@ app.post('/create-checkout-session', verifyToken, async (req, res) => {
     }
 
     try {
+        const userId = req.user._id;
         const appointment = await appointmentCollection.findOne({
-            _id: new ObjectId(appointmentId)
+            _id: new ObjectId(appointmentId),
+            clientId: { $in: [userId.toString(), userId] }
         });
 
         if (!appointment) {
@@ -232,7 +266,7 @@ app.post('/create-checkout-session', verifyToken, async (req, res) => {
     }
 });
 
-app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+app.post('/webhook', express.raw({ type: 'application/json', limit: '100kb' }), async (req, res) => {
     const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
     if (!process.env.STRIPE_SECRET_KEY || !webhookSecret) {
